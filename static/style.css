@@ -30,6 +30,7 @@ th { font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:var(-
 .field-name { color:var(--muted); font-size:11px; }
 dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); max-width:min(760px,94vw); }
 dialog::backdrop { background:rgba(0,0,0,.45); }
+#banner:empty, #device-banner:empty { display:none; } #banner, #device-banner { margin:8px 16px 0; }
 .badge { margin-left:6px; padding:1px 7px; border-radius:9px; background:var(--accent); color:#fff; font-size:11px; }
 tr.fresh td { background:color-mix(in srgb, var(--accent) 12%, transparent); }
 a.button { display:inline-block; padding:5px 10px; border:1px solid var(--accent); border-radius:7px; color:var(--accent); text-decoration:none; }

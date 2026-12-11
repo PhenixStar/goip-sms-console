@@ -16,7 +16,8 @@ device's maker.
   The console copies them into SQLite every 30 seconds, and can also receive them the moment they arrive
   through the device's own "SMS Server" push (UDP). New messages are marked, and you can filter by text or
   line, reply to a sender, or download everything as CSV.
-- **Send:** one SMS or one USSD code from a chosen line, with the device's own result and delivery report.
+- **Send:** one SMS or one USSD code from a chosen line, with the device's own send result. Delivery
+  reports pushed by the device are kept in the raw push list.
 - **Settings editor:** all 13 settings groups of the device. Nothing is sent until you review a
   before/after list. Before every save the old values are stored, the whole form is posted the way a
   browser would, and the page is read back to check that only the intended fields changed. Any saved
@@ -81,6 +82,8 @@ Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another fi
 ## Known limits
 
 - One gateway per console.
+- With instant delivery on, the same text from the same sender on the same line within about ten minutes
+  can be stored as one message: the device's push carries no per-message id or time.
 - A USSD code is sent, but showing the network's reply in the page has not been confirmed.
 - Only some settings groups have been saved on a real device so far; every save is checked by reading the
   page back, and a failed check is reported.

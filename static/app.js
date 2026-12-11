@@ -42,6 +42,7 @@ const tabLoaders = {};
 $('#tabs').addEventListener('click', (event) => {
   const tab = event.target.dataset.tab;
   if (!tab) return;
+  $('#banner').textContent = '';  // an error belongs to the tab it happened on
   for (const button of $('#tabs').children) button.classList.toggle('active', button === event.target);
   for (const section of document.querySelectorAll('.tab')) section.classList.toggle('hidden', section.id !== `tab-${tab}`);
   if (tabLoaders[tab]) tabLoaders[tab]().catch(showError);
@@ -59,7 +60,7 @@ async function loadStatus() {
   $('#hdr-version').textContent = status.version || '';
   $('#ai-model').textContent = data.model;
   const silent = data.down_for_s;
-  $('#banner').textContent = !data.error ? '' : silent
+  $('#device-banner').textContent = !data.error ? '' : silent
     ? `The device has not answered for ${silent < 120 ? silent + ' s' : Math.round(silent / 60) + ' min'} (a restart takes about two minutes). The list below is the last known state. Detail: ${data.error}`
     : `Device not reachable: ${data.error}`;
   // A message that arrived while another tab is open marks the Inbox tab; with the inbox open it just appears.
