@@ -95,3 +95,7 @@ python3 -m unittest discover -s tests -t .
 ```
 
 The tests need no device.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
