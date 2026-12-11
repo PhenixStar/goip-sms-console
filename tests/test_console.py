@@ -1,0 +1,163 @@
+"""Parser, push-listener and console tests. They need no device: the settings pages are small samples."""
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from goip_console.background_workers import Poller, PushListener, entry_time, parse_push
+from goip_console.config_editor import describe_form
+from goip_console.config_setup import write_first_config
+from goip_console.device_client import DeviceError, parse_inbox
+from goip_console.form_parser import parse_forms
+from goip_console import settings as settings_module
+from goip_console.web_server import App, verify_password
+from tests.sample_pages import calling_page, preference_page, sms_page
+
+
+class FormParserTests(unittest.TestCase):
+    def test_preference_values_and_kinds(self):
+        form = parse_forms(preference_page())["config_form"]
+        self.assertEqual(form.fields["time_zone"].value, "GMT+8")
+        self.assertEqual(form.fields["auto_reboot"].kind, "radio")
+        self.assertEqual(form.fields["auto_reboot"].value, "on")
+        self.assertTrue(form.fields["smpp_key"].secret)
+        self.assertEqual(form.fields["reboot_time"].label, "Reboot Time")
+        self.assertEqual(form.fields["lang"].value, "en")
+
+    def test_serialise_changes_only_the_override(self):
+        form = parse_forms(preference_page())["config_form"]
+        before = dict(form.serialise())
+        after = dict(form.serialise({"reboot_time": "03:30"}))
+        self.assertEqual({k for k in after if before.get(k) != after[k]}, {"reboot_time"})
+        self.assertNotIn("remote_enable", before)  # an unticked checkbox is not submitted
+        with self.assertRaises(KeyError):
+            form.serialise({"no_such_field": "1"})
+
+    def test_validation_rejects_values_outside_the_options(self):
+        form = parse_forms(preference_page())["config_form"]
+        self.assertIsNone(form.validate("auto_reboot", "off"))
+        self.assertIsNotNone(form.validate("auto_reboot", "maybe"))
+        self.assertIsNotNone(form.validate("nope", "1"))
+
+    def test_per_line_fields_become_one_table_with_masked_secrets(self):
+        described = describe_form(parse_forms(sms_page())["config_form"])
+        table = described["tables"][0]
+        self.assertEqual(len(table["rows"]), 32)
+        self.assertIn("sms_server", table["columns"])
+        secret = table["rows"][0]["cells"]["sms_cli_passwd"]
+        self.assertTrue(secret["secret"])
+        self.assertIn(secret["value"], ("", "••••••"))
+
+    def test_calling_page_has_four_separate_forms(self):
+        self.assertEqual(len(parse_forms(calling_page())), 4)
+
+
+class InboxAndPushTests(unittest.TestCase):
+    def test_inbox_entry_with_commas_and_quotes(self):
+        js = 'sms= ["12-09 10:01:02,+15550100200,1,Hi, \\"you\\" 你好",""];\nsms_row_insert(l7_sms_store, sms, pos, 7);'
+        self.assertEqual(parse_inbox(js), [{"line": 7, "device_time": "12-09 10:01:02", "sender": "+15550100200",
+                                            "card": "B", "text": 'Hi, "you" 你好'}])
+
+    def test_keepalive_and_received_message(self):
+        keep = parse_push("req:5;id:line32;pass:pw;num:;signal:31;gsm_status:LOGIN;")
+        self.assertEqual((keep["_kind"], keep["_seq"], keep["id"], keep["pass"]), ("req", "5", "line32", "pw"))
+        got = parse_push("RECEIVE:1796;id:line31;password:pw;srcnum:+63917;msg:code; is 1234")
+        self.assertEqual((got["srcnum"], got["msg"]), ("+63917", "code; is 1234"))
+
+    def test_listener_replies_and_stores_once(self):
+        class FakeStore:
+            def __init__(self): self.sms, self.rows = [], set()
+            def add_push_raw(self, *a): pass
+            def add_sms(self, source, line, card, sender, when, text):
+                self.rows.add((line, sender, text, when))  # same uniqueness rule as the real table
+                self.sms = sorted((l, s, t) for l, s, t, _ in self.rows)
+        store = FakeStore()
+        listener = PushListener(store, "127.0.0.1", 0, "pw")
+        self.assertEqual(listener.handle("req:5;id:line32;pass:pw;num:;", ("192.0.2.10", 1)), "reg:5;status:200;")
+        self.assertEqual(listener.handle("req:6;id:line32;pass:bad;num:;", ("192.0.2.10", 1)), "req:6;status:403;")
+        packet = "RECEIVE:99;id:line31;password:pw;srcnum:+63917;msg:hello"
+        self.assertEqual(listener.handle(packet, ("192.0.2.10", 1)), "RECEIVE 99 OK\n")
+        listener.handle(packet, ("192.0.2.10", 1))  # the device repeats until acknowledged
+        self.assertEqual(store.sms, [(31, "+63917", "hello")])
+        listener.handle(packet.replace("RECEIVE:99", "RECEIVE:100"), ("192.0.2.10", 1))  # same text sent again
+        self.assertEqual(len(store.rows), 2)
+        self.assertIsNone(listener.handle("RECEIVE:99;id:line31;password:no;srcnum:+1;msg:x", ("192.0.2.10", 1)))
+
+
+class _SilentDevice:
+    """A device that fails `fail` times, then answers."""
+    def __init__(self, fail=0, inbox=(), clock=""): self.fail, self.messages, self.clock = fail, list(inbox), clock
+    def status(self):
+        if self.fail:
+            self.fail -= 1
+            raise DeviceError("status.xml: timed out")
+        return {"lines": [], "device_time": self.clock}
+    def inbox(self): return self.messages
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.config = Path(self.dir.name) / "config.toml"
+        self.password, _ = write_first_config(self.config, "http://192.0.2.10")
+        text = self.config.read_text().replace("~/.local/share/goip-sms-console/console.db", f"{self.dir.name}/console.db")
+        self.config.write_text(text)
+        self.app = App(settings_module.load(str(self.config)))
+
+    def test_first_config_is_private_and_its_password_works(self):
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(verify_password(self.app.settings.password_hash, self.password))
+        with self.assertRaises(FileExistsError):
+            write_first_config(self.config, "http://192.0.2.10")
+
+    def test_sign_out_ends_the_session(self):
+        token = self.app.login(self.password)
+        self.assertTrue(self.app.session_ok(token))
+        self.app.logout(token)
+        self.assertFalse(self.app.session_ok(token))
+        self.assertIsNone(self.app.login("wrong"))
+
+    def test_export_quotes_cells_a_spreadsheet_would_run(self):
+        self.app.store.add_sms("poll", 3, "A", "=cmd()", "12-09 10:00:00", "plain, with a comma")
+        text = self.app.inbox_csv().decode("utf-8-sig")
+        self.assertIn("received,line,sim_slot,from,message,via", text)
+        self.assertIn(",3,A,'=cmd(),\"plain, with a comma\",poll", text)
+
+    def test_an_outage_is_recorded_once_and_cleared(self):
+        poller = Poller(_SilentDevice(fail=3), self.app.store, 30)
+        for _ in range(3):
+            poller.poll_once()
+        self.assertTrue(poller.down_since and poller.error)
+        poller.poll_once()
+        self.assertEqual((poller.down_since, poller.error), (0.0, ""))
+        actions = [row["action"] for row in self.app.store.list_audit()]
+        self.assertEqual((actions.count("device-silent"), actions.count("device-back")), (1, 1))
+        self.assertEqual(self.app.store.latest_sms_id(), 0)
+
+    def test_entry_time_uses_the_device_clock_and_handles_new_year(self):
+        now = time.strptime("2027-01-01 00:05:00", "%Y-%m-%d %H:%M:%S")
+        self.assertEqual(entry_time("12-31 23:55:00", now, 1000.0), 400.0)
+        self.assertEqual(entry_time("01-01 00:04:00", now, 1000.0), 940.0)
+        self.assertIsNone(entry_time("garbage", now, 1000.0))
+        self.assertIsNone(entry_time("12-31 23:55:00", None, 1000.0))
+
+    def test_a_pushed_message_is_not_stored_again_by_a_later_poll(self):
+        store = self.app.store
+        stamp = time.strftime("%m-%d %H:%M:%S", time.localtime(time.time() - 3 * 86400))
+        entry = {"line": 5, "card": "A", "sender": "+100200300", "device_time": stamp, "text": "code 1234"}
+        store.add_sms("push", 5, "", "+100200300", "push 77", "code 1234")
+        # The push row was stored three days ago, when the message arrived.
+        store._run("UPDATE sms SET first_seen=? WHERE source='push'", (time.time() - 3 * 86400,))
+        device = _SilentDevice(inbox=[entry], clock=time.strftime("%Y-%m-%d %H:%M:%S"))
+        Poller(device, store, 30).poll_once()
+        self.assertEqual(len(store.list_sms()), 1)
+        # The same text arriving again an hour later is a new message.
+        again = dict(entry, device_time=time.strftime("%m-%d %H:%M:%S", time.localtime(time.time() - 3 * 86400 + 3600)))
+        device.messages.append(again)
+        Poller(device, store, 30).poll_once()
+        self.assertEqual(len(store.list_sms()), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

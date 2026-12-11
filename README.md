@@ -1,0 +1,94 @@
+# GoIP SMS Console
+
+A small web console for a GoIP multi-SIM SMS gateway. It runs on a computer on the same network as the
+gateway, keeps every received SMS in its own database, and lets you send messages and change device
+settings with a review step before anything is saved.
+
+Built and used with a **GoIP32-X4 4G** on firmware **GST1610-X4-1.12-10**. Other GoIP models with the
+same web pages may work, but only this one has been tested. This project is not affiliated with the
+device's maker.
+
+## What it does
+
+- **Status:** every line with its SIM slot, network, operator, signal and state, refreshed every 15 seconds.
+  When the device restarts, the page keeps the last known state and says how long the device has been silent.
+- **Inbox that survives restarts:** the device keeps only 20 messages per line and loses them on restart.
+  The console copies them into SQLite every 30 seconds, and can also receive them the moment they arrive
+  through the device's own "SMS Server" push (UDP). New messages are marked, and you can filter by text or
+  line, reply to a sender, or download everything as CSV.
+- **Send:** one SMS or one USSD code from a chosen line, with the device's own result and delivery report.
+- **Settings editor:** all 13 settings groups of the device. Nothing is sent until you review a
+  before/after list. Before every save the old values are stored, the whole form is posted the way a
+  browser would, and the page is read back to check that only the intended fields changed. Any saved
+  copy can be restored. Passwords are masked, and fields that can cut off access are flagged.
+- **Assistant (optional):** describe a change in plain words and a local model served by
+  [Ollama](https://ollama.com) proposes the settings to change. It only proposes; you review and apply.
+  It runs on your computer and is never given message texts or passwords.
+- **Activity log:** sign-in failures, sends, saves, restores, exports and device outages.
+
+## Requirements
+
+- Python 3.11 or newer. No other packages are needed.
+- Network access from this computer to the gateway's web page.
+- Optional: Ollama with a model that follows JSON output, for the assistant.
+
+## Quick start
+
+```sh
+git clone https://github.com/PhenixStar/goip-sms-console.git
+cd goip-sms-console
+python3 -m goip_console init-config http://192.0.2.10     # your gateway's address
+python3 -m goip_console
+```
+
+`init-config` writes `~/.config/goip-sms-console/config.toml` (readable by you only), and prints the
+console password once. Edit the `[device]` section if your gateway's login is not the factory one. Then
+open `http://<this computer>:8770` and sign in.
+
+To set your own console password, run `python3 -m goip_console hash-password`, and put the result in
+`password_hash` under `[web]`.
+
+To run it as a service, see [`deploy/goip-sms-console.service`](deploy/goip-sms-console.service).
+
+## Instant delivery (optional)
+
+Polling alone works with no device changes. For messages to arrive at once, open **Settings → sms** in the
+console and set, for each line you use: SMS Server on, the server address of this computer, port `44444`,
+any client ID ending in the line number (for example `line7`), and the push password from the config file.
+Allow UDP port 44444 from the gateway to this computer in your firewall.
+
+## Settings file
+
+| Key | Meaning |
+|-----|---------|
+| `poll_interval_s` | Seconds between polls of the device (default 30) |
+| `db_path` | Where the SQLite database is kept |
+| `[device] url, user, password` | The gateway's web address and login |
+| `[web] host, port, password_hash` | Where the console listens, and its login |
+| `[ai] ollama_url, model` | The local model for the assistant |
+| `[push] host, port, password` | The UDP listener for instant delivery; port `0` turns it off |
+
+Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another file.
+
+## Security notes
+
+- The console speaks plain HTTP and has one password. Keep it on a network you trust, or put it behind a
+  VPN or a reverse proxy with TLS. Do not expose it to the internet.
+- Keep the gateway itself on an isolated network segment that only this computer can reach.
+- The config file holds the device login and the database holds SMS texts. Both are created owner-only.
+- Eight wrong passwords within five minutes lock sign-in for five minutes.
+
+## Known limits
+
+- One gateway per console.
+- A USSD code is sent, but showing the network's reply in the page has not been confirmed.
+- Only some settings groups have been saved on a real device so far; every save is checked by reading the
+  page back, and a failed check is reported.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -t .
+```
+
+The tests need no device.

@@ -1,0 +1,188 @@
+// Core of the console page: login, tabs, status, inbox and sending.
+// Every value from the device or from an SMS is put on the page with textContent, never as HTML.
+'use strict';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const child of children) node.append(child);
+  return node;
+};
+const when = (ts) => new Date(ts * 1000).toLocaleString();
+let lastStatus = null;
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'goip-console' },
+    body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({ error: 'bad reply from the console' }));
+  if (response.status === 401) { showLogin(); throw new Error('login required'); }
+  if (!response.ok) throw new Error(data.error || `error ${response.status}`);
+  return data;
+}
+
+function showLogin() { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
+function showApp() { $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); }
+
+$('#login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('#login-error').textContent = '';
+  try {
+    await api('/api/login', { password: $('#login-password').value });
+    $('#login-password').value = '';
+    start();
+  } catch (err) { $('#login-error').textContent = err.message; }
+});
+
+// ---- tabs ------------------------------------------------------------------------------------
+const tabLoaders = {};
+$('#tabs').addEventListener('click', (event) => {
+  const tab = event.target.dataset.tab;
+  if (!tab) return;
+  for (const button of $('#tabs').children) button.classList.toggle('active', button === event.target);
+  for (const section of document.querySelectorAll('.tab')) section.classList.toggle('hidden', section.id !== `tab-${tab}`);
+  if (tabLoaders[tab]) tabLoaders[tab]().catch(showError);
+});
+function showError(err) { $('#banner').textContent = err.message === 'login required' ? '' : err.message; }
+
+// ---- status ----------------------------------------------------------------------------------
+const hasService = (line) => Boolean(line.gsm_cur_oper);
+
+async function loadStatus() {
+  const data = await api('/api/status');
+  lastStatus = data;
+  const status = data.status || {};
+  const lines = status.lines || [];
+  $('#hdr-version').textContent = status.version || '';
+  $('#ai-model').textContent = data.model;
+  const silent = data.down_for_s;
+  $('#banner').textContent = !data.error ? '' : silent
+    ? `The device has not answered for ${silent < 120 ? silent + ' s' : Math.round(silent / 60) + ' min'} (a restart takes about two minutes). The list below is the last known state. Detail: ${data.error}`
+    : `Device not reachable: ${data.error}`;
+  // A message that arrived while another tab is open marks the Inbox tab; with the inbox open it just appears.
+  if (data.inbox_latest_id > Number(localStorage.getItem('goip-inbox-seen') || 0)) {
+    if (inboxOpen()) loadInbox().catch(showError); else $('#inbox-badge').classList.remove('hidden');
+  }
+  const up = status.uptime_s == null ? '?' : `${Math.floor(status.uptime_s / 3600)} h ${Math.floor(status.uptime_s % 3600 / 60)} min`;
+  const tiles = [
+    ['Lines in service', `${lines.filter(hasService).length} of ${lines.length}`],
+    ['Device clock', status.device_time || '?'], ['Running for', up],
+    ['Last checked', `${Math.round(data.age_s)} s ago`],
+    ['Instant push', data.push.enabled ? `${Object.keys(data.push.clients).length} line(s) connected` : 'off'],
+  ];
+  $('#summary').replaceChildren(...tiles.map(([label, value]) => el('div', {}, el('span', { className: 'muted', textContent: label }), el('b', { textContent: value }))));
+  const onlyActive = $('#only-active').checked;
+  const pushLines = new Set(Object.keys(data.push.clients).map((id) => (id.match(/(\d+)$/) || [])[1]));
+  const rows = lines.filter((line) => !onlyActive || hasService(line)).map((line) => el('tr', {},
+    el('td', { textContent: line.line }), el('td', { textContent: line.gsm_sim || '' }),
+    el('td', { textContent: line.gsm_status || '' }), el('td', { textContent: line.gsm_cur_oper || '—' }),
+    el('td', { textContent: line.gsm_signal || '' }), el('td', { textContent: line.line_state || '' }),
+    el('td', { textContent: line.smsc || '' }),
+    el('td', { textContent: pushLines.has(String(line.line)) ? 'connected' : '' })));
+  $('#lines tbody').replaceChildren(...rows);
+  fillLineSelects(lines);
+}
+$('#only-active').addEventListener('change', () => loadStatus().catch(showError));
+$('#refresh').addEventListener('click', async () => { await api('/api/refresh', {}).catch(showError); loadStatus().catch(showError); });
+
+function fillLineSelects(lines) {
+  for (const id of ['#sms-line', '#ussd-line']) {
+    const select = $(id);
+    const previous = select.value;
+    // Lines with a working SIM come first; there is deliberately no "all lines" choice.
+    const sorted = [...lines].sort((a, b) => hasService(b) - hasService(a) || a.line - b.line);
+    select.replaceChildren(...sorted.map((line) => el('option', { value: line.line,
+      textContent: hasService(line) ? `Line ${line.line} — ${line.gsm_cur_oper}, signal ${line.gsm_signal}` : `Line ${line.line} (no service)` })));
+    if (previous) select.value = previous;
+  }
+}
+
+// ---- inbox -----------------------------------------------------------------------------------
+// "Seen" is remembered in this browser only: the newest message id shown the last time the inbox was open.
+let inboxCache = [];
+let seenBefore = Number(localStorage.getItem('goip-inbox-seen') || 0);
+const inboxOpen = () => !$('#app').classList.contains('hidden') && !$('#tab-inbox').classList.contains('hidden');
+const isNumber = (text) => /^\+?[0-9]{3,20}$/.test(text);
+
+async function loadInbox() {
+  inboxCache = (await api('/api/inbox?limit=500')).messages;
+  const lines = [...new Set(inboxCache.map((m) => m.line).filter((n) => n != null))].sort((a, b) => a - b);
+  const select = $('#inbox-line'), previous = select.value;
+  select.replaceChildren(el('option', { value: '', textContent: 'All lines' }), ...lines.map((n) => el('option', { value: n, textContent: `Line ${n}` })));
+  select.value = previous;
+  renderInbox();
+  const newest = inboxCache.reduce((max, m) => Math.max(max, m.id), 0);
+  if (newest > Number(localStorage.getItem('goip-inbox-seen') || 0)) localStorage.setItem('goip-inbox-seen', newest);
+  $('#inbox-badge').classList.add('hidden');
+}
+function replyTo(message) {
+  $('#tabs [data-tab=send]').click();
+  if (message.line != null) $('#sms-line').value = message.line;
+  $('#sms-number').value = message.sender;
+  $('#sms-text').focus();
+}
+function renderInbox() {
+  const needle = $('#inbox-filter').value.toLowerCase(), line = $('#inbox-line').value;
+  const shown = inboxCache.filter((m) => (!needle || `${m.sender} ${m.text}`.toLowerCase().includes(needle)) && (line === '' || String(m.line) === line));
+  const rows = shown.map((m) => el('tr', { className: m.id > seenBefore ? 'fresh' : '' },
+    el('td', { textContent: when(m.first_seen) }), el('td', { textContent: m.line == null ? '' : `${m.line}${m.card ? ' ' + m.card : ''}` }),
+    el('td', { textContent: m.sender }), el('td', { className: 'msg', textContent: m.text }),
+    el('td', { className: 'muted', textContent: m.source }),
+    el('td', {}, ...(isNumber(m.sender) ? [el('button', { className: 'small', textContent: 'Reply', onclick: () => replyTo(m) })] : []))));
+  $('#inbox tbody').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: inboxCache.length ? 'No message matches the filter.' : 'No messages yet.' }))]));
+}
+$('#inbox-filter').addEventListener('input', renderInbox);
+$('#inbox-line').addEventListener('change', renderInbox);
+tabLoaders.inbox = async () => { seenBefore = Number(localStorage.getItem('goip-inbox-seen') || 0); await loadInbox(); };
+
+// ---- sending ---------------------------------------------------------------------------------
+$('#sms-text').addEventListener('input', () => { $('#sms-count').textContent = $('#sms-text').value.length; });
+
+async function followSend(id, line, target) {
+  // The device reports the result a few seconds after it accepts the request.
+  for (let i = 0; i < 10; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const s = await api(`/api/send-status?id=${id}&line=${line}`);
+    target.textContent = s.pending ? 'Handed to the device, waiting for its result…' : `Device says: ${s.status || 'working'}${s.error ? ' — ' + s.error : ''}`;
+    if (!s.pending && s.status && s.status !== 'STARTED' && s.status !== 'SENDING') break;
+  }
+  loadOutbox().catch(showError);
+}
+$('#sms-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const line = Number($('#sms-line').value), number = $('#sms-number').value.trim(), text = $('#sms-text').value;
+  if (!window.confirm(`Send this SMS from line ${line} to ${number}?`)) return;
+  const out = $('#sms-result');
+  out.textContent = 'Sending…';
+  try { const r = await api('/api/send-sms', { line, number, text }); followSend(r.id, line, out); }
+  catch (err) { out.textContent = err.message; }
+});
+$('#ussd-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const line = Number($('#ussd-line').value), code = $('#ussd-code').value.trim();
+  const out = $('#ussd-result');
+  out.textContent = 'Sending…';
+  try { const r = await api('/api/send-ussd', { line, code }); followSend(r.id, line, out); }
+  catch (err) { out.textContent = err.message; }
+});
+async function loadOutbox() {
+  const items = (await api('/api/outbox')).items;
+  $('#outbox tbody').replaceChildren(...items.map((i) => el('tr', {},
+    el('td', { textContent: when(i.ts) }), el('td', { textContent: i.kind.toUpperCase() }), el('td', { textContent: i.line }),
+    el('td', { textContent: i.number }), el('td', { className: 'msg', textContent: i.text }),
+    el('td', { textContent: `${i.status || ''}${i.error ? ' — ' + i.error : ''}` }))));
+}
+tabLoaders.send = loadOutbox;
+tabLoaders.status = loadStatus;
+
+// ---- start -----------------------------------------------------------------------------------
+async function start() {
+  try { await loadStatus(); showApp(); } catch (err) { if (err.message !== 'login required') { showApp(); showError(err); } }
+}
+$('#logout').addEventListener('click', async () => { await api('/api/logout', {}).catch(() => {}); showLogin(); });
+// The status call also carries the newest message id, so it runs on every tab while the page is visible.
+setInterval(() => { if (!$('#app').classList.contains('hidden') && !document.hidden) loadStatus().catch(showError); }, 15000);
+start();

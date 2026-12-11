@@ -1,0 +1,15 @@
+# systemd user unit. Copy to ~/.config/systemd/user/, set WorkingDirectory to this checkout, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now goip-sms-console
+#   loginctl enable-linger "$USER"     (keeps it running without a login session)
+[Unit]
+Description=GoIP SMS gateway console
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/goip-sms-console
+ExecStart=/usr/bin/python3 -m goip_console
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

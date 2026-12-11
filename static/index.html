@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMS Gateway Console</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<section id="login" class="card narrow hidden">
+  <h1>SMS Gateway Console</h1>
+  <form id="login-form">
+    <label>Password <input type="password" id="login-password" autocomplete="current-password" required></label>
+    <button type="submit">Sign in</button>
+    <p id="login-error" class="error"></p>
+  </form>
+</section>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>SMS Gateway <span id="hdr-version" class="muted"></span></h1>
+    <nav id="tabs">
+      <button data-tab="status" class="active">Status</button>
+      <button data-tab="inbox">Inbox<span id="inbox-badge" class="badge hidden">new</span></button>
+      <button data-tab="send">Send</button>
+      <button data-tab="settings">Settings</button>
+      <button data-tab="assistant">Assistant</button>
+      <button data-tab="history">History</button>
+    </nav>
+    <button id="logout" class="small">Sign out</button>
+  </header>
+  <p id="banner" class="error"></p>
+
+  <section id="tab-status" class="tab">
+    <div id="summary" class="summary"></div>
+    <label class="inline"><input type="checkbox" id="only-active" checked> Show only lines with a SIM in service</label>
+    <button id="refresh" class="small">Refresh now</button>
+    <table id="lines"><thead><tr><th>Line</th><th>SIM slot</th><th>Network</th><th>Operator</th><th>Signal</th><th>State</th><th>SMS sent</th><th>Push</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="tab-inbox" class="tab hidden">
+    <p class="muted">Messages are copied here from the device and kept, even after the device restarts.</p>
+    <div class="toolbar">
+      <input type="search" id="inbox-filter" placeholder="Filter by sender or text">
+      <label>Line <select id="inbox-line"><option value="">All lines</option></select></label>
+      <a id="inbox-export" class="button small" href="/api/inbox.csv">Download all as CSV</a>
+    </div>
+    <table id="inbox"><thead><tr><th>Received</th><th>Line</th><th>From</th><th>Message</th><th>Via</th><th></th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="tab-send" class="tab hidden">
+    <div class="columns">
+      <form id="sms-form" class="card">
+        <h2>Send SMS</h2>
+        <label>From line <select id="sms-line" required></select></label>
+        <label>To number <input id="sms-number" inputmode="tel" placeholder="+639..." required></label>
+        <label>Message <textarea id="sms-text" rows="4" maxlength="600" required></textarea></label>
+        <p class="muted"><span id="sms-count">0</span> characters. This sends a real message and uses SIM load.</p>
+        <button type="submit">Send SMS</button>
+        <p id="sms-result"></p>
+      </form>
+      <form id="ussd-form" class="card">
+        <h2>USSD code</h2>
+        <label>From line <select id="ussd-line" required></select></label>
+        <label>Code <input id="ussd-code" placeholder="*123#" required></label>
+        <p class="muted">The code is sent; showing the network's reply here is not confirmed yet (check History, raw push messages).</p>
+        <button type="submit">Send code</button>
+        <p id="ussd-result"></p>
+      </form>
+    </div>
+    <h2>Sent items</h2>
+    <table id="outbox"><thead><tr><th>When</th><th>Type</th><th>Line</th><th>To</th><th>Text</th><th>Result</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section id="tab-settings" class="tab hidden">
+    <div class="toolbar">
+      <label>Group <select id="cfg-group"></select></label>
+      <input type="search" id="cfg-filter" placeholder="Find a setting">
+      <button id="cfg-review" disabled>Review changes (<span id="cfg-count">0</span>)</button>
+      <button id="cfg-discard" class="small" disabled>Discard</button>
+    </div>
+    <p class="muted">Nothing is sent to the device until you review and confirm. A copy of the old values is kept before every save.</p>
+    <div id="cfg-body"></div>
+  </section>
+
+  <section id="tab-assistant" class="tab hidden">
+    <form id="ai-form" class="card">
+      <h2>Ask in plain words</h2>
+      <textarea id="ai-question" rows="3" placeholder="Example: restart the device every night at 3 am" required></textarea>
+      <button type="submit">Ask</button>
+      <p class="muted">Runs on this computer (<span id="ai-model"></span>). It only proposes changes; you decide. It never sees message texts or passwords.</p>
+    </form>
+    <div id="ai-reply"></div>
+  </section>
+
+  <section id="tab-history" class="tab hidden">
+    <h2>Saved copies of settings</h2>
+    <table id="snapshots"><thead><tr><th>When</th><th>Group</th><th>Why</th><th></th></tr></thead><tbody></tbody></table>
+    <h2>Activity</h2>
+    <table id="audit"><thead><tr><th>When</th><th>Action</th><th>Detail</th></tr></thead><tbody></tbody></table>
+    <h2>Raw push messages from the device</h2>
+    <table id="pushraw"><thead><tr><th>When</th><th>From</th><th>Data</th></tr></thead><tbody></tbody></table>
+  </section>
+</div>
+
+<dialog id="confirm">
+  <h2 id="confirm-title">Review changes</h2>
+  <table id="confirm-table"><thead><tr><th>Setting</th><th>Now</th><th>New</th></tr></thead><tbody></tbody></table>
+  <p id="confirm-note" class="muted"></p>
+  <div class="toolbar"><button id="confirm-ok">Apply to device</button><button id="confirm-cancel" class="small">Cancel</button></div>
+</dialog>
+<script src="/static/app.js"></script>
+<script src="/static/settings-editor.js"></script>
+</body>
+</html>
