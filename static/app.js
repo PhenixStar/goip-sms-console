@@ -140,26 +140,57 @@ $('#inbox-line').addEventListener('change', renderInbox);
 tabLoaders.inbox = async () => { seenBefore = Number(localStorage.getItem('goip-inbox-seen') || 0); await loadInbox(); };
 
 // ---- sending ---------------------------------------------------------------------------------
-$('#sms-text').addEventListener('input', () => { $('#sms-count').textContent = $('#sms-text').value.length; });
+// How many SMS the network bills for a text. Plain (GSM 7-bit) text fits 160 characters in one SMS and
+// 153 in each part of a longer one; any other character switches the whole text to 70 and 67.
+const GSM_BASIC = '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà';
+const GSM_DOUBLE = '^{}\\[~]|€';  // these take two places
+function smsParts(text) {
+  let units = 0, plain = true;
+  for (const ch of text) {
+    if (GSM_BASIC.includes(ch)) units += 1;
+    else if (GSM_DOUBLE.includes(ch)) units += 2;
+    else { plain = false; break; }
+  }
+  if (!plain) units = text.length;  // UTF-16 units, which is what the 70-character limit counts
+  const [single, part] = plain ? [160, 153] : [70, 67];
+  return { plain, units, parts: units <= single ? (units ? 1 : 0) : Math.ceil(units / part) };
+}
+function showSmsCount() {
+  const text = $('#sms-text').value, p = smsParts(text);
+  $('#sms-count').textContent = `${text.length} characters, ${p.parts} SMS${p.plain ? '' : ' (special characters: 70 per SMS)'}`;
+}
+$('#sms-text').addEventListener('input', showSmsCount);
 
 async function followSend(id, line, target) {
   // The device reports the result a few seconds after it accepts the request.
-  for (let i = 0; i < 10; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    const s = await api(`/api/send-status?id=${id}&line=${line}`);
-    target.textContent = s.pending ? 'Handed to the device, waiting for its result…' : `Device says: ${s.status || 'working'}${s.error ? ' — ' + s.error : ''}`;
-    if (!s.pending && s.status && s.status !== 'STARTED' && s.status !== 'SENDING') break;
+  try {
+    for (let i = 0; i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const s = await api(`/api/send-status?id=${id}&line=${line}`);
+      target.textContent = s.pending ? 'Handed to the device, waiting for its result…' : `Device says: ${s.status || 'working'}${s.error ? ' — ' + s.error : ''}`;
+      if (!s.pending && s.status && s.status !== 'STARTED' && s.status !== 'SENDING') { loadOutbox().catch(showError); return; }
+    }
+    target.textContent = 'Handed to the device. It gave no final result within 20 seconds; check Sent items before sending again.';
+  } catch (err) {
+    target.textContent = `Handed to the device, but its result could not be read (${err.message}). Check Sent items before sending again.`;
   }
   loadOutbox().catch(showError);
 }
 $('#sms-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const line = Number($('#sms-line').value), number = $('#sms-number').value.trim(), text = $('#sms-text').value;
-  if (!window.confirm(`Send this SMS from line ${line} to ${number}?`)) return;
-  const out = $('#sms-result');
+  const parts = smsParts(text).parts, preview = text.length > 300 ? text.slice(0, 300) + '…' : text;
+  if (!window.confirm(`Send from line ${line} to ${number}?\n\n${preview}\n\n${text.length} characters, billed as ${parts} SMS.`)) return;
+  const out = $('#sms-result'), button = event.target.querySelector('button');
   out.textContent = 'Sending…';
-  try { const r = await api('/api/send-sms', { line, number, text }); followSend(r.id, line, out); }
-  catch (err) { out.textContent = err.message; }
+  button.disabled = true;  // a second click must not send the same text twice
+  try {
+    const r = await api('/api/send-sms', { line, number, text });
+    $('#sms-text').value = '';
+    showSmsCount();
+    followSend(r.id, line, out);
+  } catch (err) { out.textContent = err.message; }
+  finally { button.disabled = false; }
 });
 $('#ussd-form').addEventListener('submit', async (event) => {
   event.preventDefault();

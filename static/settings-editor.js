@@ -136,7 +136,7 @@ $('#ai-form').addEventListener('submit', async (event) => {
       const apply = el('button', { textContent: 'Apply these changes' });
       const reject = el('button', { className: 'small', textContent: 'Dismiss' });
       apply.onclick = async () => {
-        const rows = reply.changes.map((c) => ({ name: c.field, label: c.label, before: c.before, after: c.value }));
+        const rows = reply.changes.map((c) => ({ name: c.field, label: c.label, before: c.before, after: c.value, risky: c.risky }));
         if (!await confirmDialog('Apply the proposed changes?', rows, 'Proposed by the local model. Check each line before applying.')) return;
         try { reportResults((await api(`/api/proposals/${reply.id}/apply`, { confirm: true })).results); apply.disabled = true; }
         catch (err) { window.alert(err.message); }

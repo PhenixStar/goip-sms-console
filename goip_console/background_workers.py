@@ -6,6 +6,8 @@ straight to this listener, so a message is stored even if the device restarts be
 """
 from __future__ import annotations
 
+import hmac
+
 import logging
 import re
 import socket
@@ -53,8 +55,19 @@ class Poller(threading.Thread):
         self.status_at = 0.0
         self.error = "not polled yet"
         self.down_since = 0.0  # when the device stopped answering; 0 while it answers
+        self._polling = threading.Lock()
 
     def poll_once(self) -> None:
+        """Read the device once. A call that arrives during a poll waits for that poll and adds none."""
+        if not self._polling.acquire(blocking=False):
+            with self._polling:
+                return
+        try:
+            self._poll()
+        finally:
+            self._polling.release()
+
+    def _poll(self) -> None:
         try:
             self.status = self.device.status()
             self.status_at = time.time()
@@ -111,20 +124,24 @@ class PushListener(threading.Thread):
         self._logged_kinds: dict[str, int] = {}
 
     def _line_of(self, client_id: str) -> int | None:
-        m = re.search(r"(\d{1,2})$", client_id)
-        return int(m.group(1)) if m else None
+        """'line31' -> 31. Anything that is not a line number of this device gives None."""
+        m = re.search(r"(?<!\d)(\d{1,2})$", client_id)
+        return int(m.group(1)) if m and 1 <= int(m.group(1)) <= 32 else None
 
     def handle(self, text: str, addr: tuple) -> str | None:
         msg = parse_push(text)
         kind = msg["_kind"]
         client = msg.get("id", "")
-        # Keep a sample of every kind of datagram, but not thousands of identical keep-alives.
-        seen = self._logged_kinds.get(kind, 0)
-        if kind.lower() != "req" or seen < 20:
-            self.store.add_push_raw(f"{addr[0]}:{addr[1]}", re.sub(r"(pass(?:word)?):[^;]*;", r"\1:***;", text))
-            self._logged_kinds[kind] = seen + 1
         given = msg.get("pass", msg.get("password", ""))
-        if self.password and given != self.password:
+        allowed = bool(self.password) and hmac.compare_digest(given.encode(), self.password.encode())
+        # Keep a sample of every kind of datagram, but not thousands of identical keep-alives, and only
+        # a few from senders with a wrong password so that they cannot crowd out the real ones.
+        sample = kind.lower() if allowed else "(refused)"
+        seen = self._logged_kinds.get(sample, 0)
+        if seen < 20 or (allowed and kind.lower() != "req"):
+            self.store.add_push_raw(f"{addr[0]}:{addr[1]}", re.sub(r"(pass(?:word)?):[^;]*(;|$)", r"\1:***\2", text))
+            self._logged_kinds[sample] = seen + 1
+        if not allowed:
             return f"{kind}:{msg['_seq']};status:403;" if kind.lower() == "req" else None
         if client:
             self.last_seen[client] = time.time()

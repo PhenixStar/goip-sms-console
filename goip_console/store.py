@@ -56,6 +56,11 @@ class Store:
     def add_sms(self, source: str, line: int | None, card: str, sender: str,
                 device_time: str, text: str) -> bool:
         """Store one message; returns False when it was already known (poll and push overlap)."""
+        if line is None:
+            # The unique key does not collapse rows without a line (NULLs count as different), so look first.
+            if self._rows("SELECT 1 FROM sms WHERE line IS NULL AND sender=? AND text=? AND device_time=? LIMIT 1",
+                          (sender, text, device_time)):
+                return False
         cur = self._run(
             "INSERT OR IGNORE INTO sms(source,line,card,sender,device_time,text,first_seen)"
             " VALUES(?,?,?,?,?,?,?)", (source, line, card, sender, device_time, text, time.time()))

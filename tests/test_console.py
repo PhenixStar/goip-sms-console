@@ -1,16 +1,20 @@
 """Parser, push-listener and console tests. They need no device: the settings pages are small samples."""
+import socket
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 from goip_console.background_workers import Poller, PushListener, entry_time, parse_push
-from goip_console.config_editor import describe_form
+from goip_console.ai_assistant import Assistant
+from goip_console.config_editor import ConfigEditor, describe_form
 from goip_console.config_setup import write_first_config
 from goip_console.device_client import DeviceError, parse_inbox
 from goip_console.form_parser import parse_forms
 from goip_console import settings as settings_module
-from goip_console.web_server import App, verify_password
+from goip_console.store import Store
+from goip_console.web_server import App, Handler, verify_password
 from tests.sample_pages import calling_page, preference_page, sms_page
 
 
@@ -157,6 +161,86 @@ class ConsoleTests(unittest.TestCase):
         device.messages.append(again)
         Poller(device, store, 30).poll_once()
         self.assertEqual(len(store.list_sms()), 2)
+
+    def test_wrong_tries_lock_out_only_the_address_that_made_them(self):
+        for _ in range(8):
+            self.assertIsNone(self.app.login("wrong", "192.0.2.50"))
+        self.assertIsNone(self.app.login(self.password, "192.0.2.50"))
+        self.assertTrue(self.app.login(self.password, "192.0.2.51"))
+        audit = [(row["action"], row["detail"]) for row in self.app.store.list_audit()]
+        self.assertIn(("login-failed", '{"from": "192.0.2.50"}'), audit)
+        self.assertIn(("login", '{"from": "192.0.2.51"}'), audit)
+
+    def test_a_request_with_a_negative_length_is_refused_at_once(self):
+        handler = type("TestHandler", (Handler,), {"app": self.app})
+        from http.server import ThreadingHTTPServer
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with socket.create_connection(server.server_address, timeout=5) as conn:
+            conn.sendall(b"POST /api/login HTTP/1.1\r\nHost: x\r\nX-Requested-With: goip-console\r\n"
+                         b"Content-Length: -1\r\n\r\n")
+            self.assertIn(b" 400 ", conn.recv(200))  # before the fix this waited until the client hung up
+
+    def test_a_poll_interval_that_would_hammer_the_device_is_refused(self):
+        self.config.write_text(self.config.read_text().replace("poll_interval_s = 30", "poll_interval_s = 0"))
+        with self.assertRaisesRegex(ValueError, "poll_interval_s"):
+            settings_module.load(str(self.config))
+
+    def test_instant_delivery_stays_off_without_a_password(self):
+        text = self.config.read_text()
+        start = text.index("[push]")
+        blank = text[:start] + "\n".join('password = ""' if line.startswith("password") else line
+                                         for line in text[start:].splitlines()) + "\n"
+        self.config.write_text(blank)
+        self.assertIsNone(App(settings_module.load(str(self.config))).push)
+
+    def test_a_second_refresh_during_a_poll_does_not_read_the_device_again(self):
+        class SlowDevice(_SilentDevice):
+            calls, gate = 0, threading.Event()
+            def status(self):
+                SlowDevice.calls += 1
+                SlowDevice.gate.wait(5)
+                return super().status()
+        poller = Poller(SlowDevice(), self.app.store, 30)
+        threads = [threading.Thread(target=poller.poll_once) for _ in range(3)]
+        for t in threads:
+            t.start()
+        time.sleep(0.2)
+        SlowDevice.gate.set()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(SlowDevice.calls, 1)
+
+    def test_listener_refuses_bad_senders_and_hides_a_trailing_password(self):
+        store = self.app.store
+        listener = PushListener(store, "127.0.0.1", 0, "pw")
+        self.assertEqual(listener._line_of("line311"), None)
+        self.assertEqual(listener._line_of("line40"), None)
+        self.assertEqual(listener._line_of("line7"), 7)
+        listener.handle("STATE:3;id:line5;state:IDLE;password:pw", ("192.0.2.10", 1))
+        self.assertNotIn("pw", store.list_push_raw()[0]["data"].split("password:")[1])
+        packet = "RECEIVE:7;id:gateway;password:pw;srcnum:+15550100200;msg:no line in the id"
+        listener.handle(packet, ("192.0.2.10", 1))
+        listener.handle(packet, ("192.0.2.10", 1))  # the device repeats until acknowledged
+        self.assertEqual(len(store.list_sms()), 1)
+        for n in range(50):  # a sender with a wrong password cannot fill the stored samples
+            listener.handle(f"RECEIVE:{n};id:line1;password:no;srcnum:+1;msg:x", ("192.0.2.99", 1))
+        self.assertLessEqual(sum("192.0.2.99" in row["addr"] for row in store.list_push_raw(200)), 20)
+        self.assertEqual(len(store.list_sms()), 1)
+        open_listener = PushListener(store, "127.0.0.1", 0, "")
+        self.assertEqual(open_listener.handle("req:1;id:line1;pass:;num:;", ("192.0.2.10", 1)), "req:1;status:403;")
+
+    def test_a_network_setting_proposed_by_the_model_keeps_its_warning(self):
+        page = preference_page().replace('name="ntp_server" id="ntp_server"', 'name="http_port" id="http_port"')
+        class PageDevice:
+            def config_forms(self, group): return parse_forms(page)
+        assistant = Assistant(ConfigEditor(PageDevice(), self.app.store), "http://127.0.0.1:1", "none")
+        reply = assistant._validate({"answer": "", "changes": [
+            {"group": "preference", "form": "config_form", "field": "http_port", "value": "8080"},
+            {"group": "preference", "form": "config_form", "field": "reboot_time", "value": "05:00"}]})
+        self.assertEqual([c["risky"] for c in reply["changes"]], [True, False])
 
 
 if __name__ == "__main__":

@@ -53,9 +53,12 @@ class App:
         self.assistant = Assistant(self.editor, settings.ollama_url, settings.ollama_model)
         self.poller = Poller(self.device, self.store, settings.poll_interval_s)
         self.push = (PushListener(self.store, settings.push_host, settings.push_port, settings.push_password)
-                     if settings.push_port else None)
+                     if settings.push_port and settings.push_password else None)
+        if settings.push_port and not settings.push_password:
+            log.warning("instant delivery is off: [push] has a port but no password, and without one"
+                        " any host could add messages to the inbox")
         self.sessions: dict[str, float] = {}
-        self.failed_logins: list[float] = []
+        self.failed_logins: dict[str, list[float]] = {}  # client address -> times of wrong tries
         self.lock = threading.Lock()
 
     def start_workers(self) -> None:
@@ -64,20 +67,24 @@ class App:
             self.push.start()
 
     # ---- login -----------------------------------------------------------------------------
-    def login(self, password: str) -> str | None:
+    def login(self, password: str, addr: str = "") -> str | None:
+        """A session token, or None for a wrong password or an address with too many wrong tries."""
         now = time.time()
         with self.lock:
-            self.failed_logins = [t for t in self.failed_logins if now - t < 300]
-            if len(self.failed_logins) >= 8:
-                return None  # too many wrong tries in five minutes
+            # One address with wrong tries must not lock the other operators out.
+            self.failed_logins = {a: recent for a, times in self.failed_logins.items()
+                                  if (recent := [t for t in times if now - t < 300])}
+            if len(self.failed_logins.get(addr, [])) >= 8:
+                return None  # too many wrong tries from this address in five minutes
         if not verify_password(self.settings.password_hash, password):
             with self.lock:
-                self.failed_logins.append(now)
-            self.store.audit("login-failed", "")
+                self.failed_logins.setdefault(addr, []).append(now)
+            self.store.audit("login-failed", {"from": addr})
             return None
         token = secrets.token_urlsafe(32)
         with self.lock:
             self.sessions[token] = now + SESSION_TTL_S
+        self.store.audit("login", {"from": addr})
         return token
 
     def session_ok(self, token: str | None) -> bool:
@@ -144,6 +151,7 @@ class App:
 class Handler(BaseHTTPRequestHandler):
     app: App  # set by serve()
     server_version = "goip-console"
+    timeout = 30  # seconds a client may stall while sending its request; frees the thread afterwards
 
     def log_message(self, fmt: str, *args) -> None:
         log.info("%s %s", self.address_string(), fmt % args)
@@ -166,8 +174,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
-        if length > 200_000:
-            raise ConfigError("request too large")
+        if not 0 <= length <= 200_000:
+            raise ConfigError("the request length is missing, negative or too large")
         data = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(data, dict):
             raise ConfigError("a JSON object is expected")
@@ -225,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, ConfigError) as exc:
             return self._json({"error": str(exc)}, 400)
         if url.path == "/api/login":
-            token = self.app.login(str(body.get("password", "")))
+            token = self.app.login(str(body.get("password", "")), self.client_address[0])
             if not token:
                 time.sleep(1.0)
                 return self._json({"error": "wrong password, or too many tries (wait five minutes)"}, 403)

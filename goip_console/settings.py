@@ -31,12 +31,15 @@ def load(path: str | None = None) -> Settings:
     with open(file, "rb") as fh:
         raw = tomllib.load(fh)
     device, web, ai, push = raw["device"], raw["web"], raw.get("ai", {}), raw.get("push", {})
+    poll_interval_s = float(raw.get("poll_interval_s", 30))
+    if poll_interval_s < 5:
+        raise ValueError(f"{file}: poll_interval_s must be 5 or more (seconds between reads of the device)")
     return Settings(
         device_url=device["url"], device_user=device["user"], device_password=device["password"],
         listen_host=web.get("host", "0.0.0.0"), listen_port=int(web.get("port", 8770)),
         password_hash=web["password_hash"],
         db_path=os.path.expanduser(raw.get("db_path", "~/.local/share/goip-sms-console/console.db")),
-        poll_interval_s=float(raw.get("poll_interval_s", 30)),
+        poll_interval_s=poll_interval_s,
         ollama_url=ai.get("ollama_url", "http://127.0.0.1:11434"),
         ollama_model=ai.get("model", "gemma4:latest"),
         push_host=push.get("host", "0.0.0.0"), push_port=int(push.get("port", 0)),

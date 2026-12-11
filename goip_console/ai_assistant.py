@@ -139,5 +139,6 @@ class Assistant:
             if diff:
                 changes.append({"group": group, "form": form_id, "field": field, "value": value,
                                 "label": diff[0]["label"], "before": diff[0]["before"],
+                                "risky": diff[0]["risky"],
                                 "reason": str(row.get("reason", ""))[:300]})
         return {"answer": str(reply.get("answer", ""))[:2000], "changes": changes, "dropped": dropped}

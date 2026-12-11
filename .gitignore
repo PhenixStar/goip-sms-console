@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+# local data and settings must never be committed
+*.db
+*.db-wal
+*.db-shm
+config.toml

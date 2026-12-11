@@ -62,12 +62,12 @@ Allow UDP port 44444 from the gateway to this computer in your firewall.
 
 | Key | Meaning |
 |-----|---------|
-| `poll_interval_s` | Seconds between polls of the device (default 30) |
+| `poll_interval_s` | Seconds between polls of the device (default 30, minimum 5) |
 | `db_path` | Where the SQLite database is kept |
 | `[device] url, user, password` | The gateway's web address and login |
 | `[web] host, port, password_hash` | Where the console listens, and its login |
 | `[ai] ollama_url, model` | The local model for the assistant |
-| `[push] host, port, password` | The UDP listener for instant delivery; port `0` turns it off |
+| `[push] host, port, password` | The UDP listener for instant delivery; port `0` or an empty password turns it off |
 
 Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another file.
 
@@ -77,7 +77,10 @@ Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another fi
   VPN or a reverse proxy with TLS. Do not expose it to the internet.
 - Keep the gateway itself on an isolated network segment that only this computer can reach.
 - The config file holds the device login and the database holds SMS texts. Both are created owner-only.
-- Eight wrong passwords within five minutes lock sign-in for five minutes.
+- Eight wrong passwords within five minutes lock sign-in for five minutes, for the address that made them.
+  Sign-ins and wrong tries are in the audit list with the address they came from.
+- Instant delivery needs a push password: with a port but an empty password the listener stays off, because
+  any host on the network could otherwise add messages to the inbox.
 
 ## Known limits
 
