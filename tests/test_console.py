@@ -242,6 +242,83 @@ class ConsoleTests(unittest.TestCase):
             {"group": "preference", "form": "config_form", "field": "reboot_time", "value": "05:00"}]})
         self.assertEqual([c["risky"] for c in reply["changes"]], [True, False])
 
+    def test_a_sign_in_survives_a_restart_and_the_database_holds_no_usable_token(self):
+        token = self.app.login(self.password)
+        restarted = App(settings_module.load(str(self.config)))
+        self.assertTrue(restarted.session_ok(token))
+        stored = restarted.store._rows("SELECT token_hash, expires FROM sessions")
+        self.assertEqual(len(stored), 1)
+        self.assertNotEqual(stored[0]["token_hash"], token)
+        self.assertFalse(restarted.session_ok(stored[0]["token_hash"]))  # the stored value is not a session
+        restarted.store._run("UPDATE sessions SET expires=?", (time.time() - 1,))
+        self.assertFalse(restarted.session_ok(token))
+        restarted.logout(token)
+        self.assertEqual(restarted.store._rows("SELECT 1 FROM sessions"), [])
+
+    def test_inbox_search_and_paging_reach_messages_beyond_the_first_page(self):
+        from goip_console.api_routes import route
+        for n in range(1, 8):
+            self.app.store.add_sms("poll", n % 2 + 1, "A", f"+1555010000{n}", f"t{n}", "100%_off" if n == 2 else f"hello {n}")
+        first = route(self.app, "GET", "/api/inbox", {"limit": "3"})
+        self.assertEqual([m["text"] for m in first["messages"]], ["hello 7", "hello 6", "hello 5"])
+        self.assertTrue(first["more"])
+        self.assertEqual(first["lines"], [1, 2])
+        older = route(self.app, "GET", "/api/inbox", {"limit": "5", "before": str(first["messages"][-1]["id"])})
+        self.assertEqual([m["text"] for m in older["messages"]], ["hello 4", "hello 3", "100%_off", "hello 1"])
+        self.assertFalse(older["more"])
+        found = route(self.app, "GET", "/api/inbox", {"q": "%_o"})  # typed characters, not wildcards
+        self.assertEqual([m["text"] for m in found["messages"]], ["100%_off"])
+        self.assertEqual(route(self.app, "GET", "/api/inbox", {"q": "h_llo"})["messages"], [])
+        by_sender = route(self.app, "GET", "/api/inbox", {"q": "100005", "line": "2"})
+        self.assertEqual([m["text"] for m in by_sender["messages"]], ["hello 5"])
+
+    def test_the_health_address_needs_no_login_and_gives_nothing_private(self):
+        import json
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        self.app.store.add_sms("poll", 1, "A", "+15550100001", "t", "private text")
+        self.app.poller.device = _SilentDevice(clock="2026-01-01 00:00:00")
+        self.app.poller.poll_once()
+        self.app.poller.status = {"lines": [{"line": 1, "gsm_cur_oper": "Net", "gsm_num": "+15550100002"},
+                                            {"line": 2, "gsm_cur_oper": ""}]}
+        Handler.app = self.app
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with urllib.request.urlopen(f"{base}/api/health", timeout=5) as reply:
+            raw = reply.read().decode()
+        health = json.loads(raw)
+        self.assertEqual(set(health), {"device_ok", "last_answer_age_s", "silent_for_s", "lines",
+                                       "lines_in_service", "instant_delivery"})
+        self.assertEqual((health["device_ok"], health["lines"], health["lines_in_service"]), (True, 2, 1))
+        self.assertNotIn("1555", raw)
+        self.assertNotIn("private", raw)
+        with self.assertRaises(urllib.error.HTTPError) as inbox:  # everything else still needs the login
+            urllib.request.urlopen(f"{base}/api/inbox", timeout=5)
+        self.assertEqual(inbox.exception.code, 401)
+        self.app.poller.error = "status.xml: timed out"
+        with self.assertRaises(urllib.error.HTTPError) as down:
+            urllib.request.urlopen(f"{base}/api/health", timeout=5)
+        self.assertEqual(down.exception.code, 503)
+
+    def test_the_backup_command_writes_a_whole_copy_and_keeps_an_existing_file(self):
+        import sqlite3
+        import subprocess
+        import sys
+        self.app.store.add_sms("poll", 1, "A", "+15550100001", "t", "kept")
+        target = Path(self.dir.name) / "copy.db"
+        run = lambda: subprocess.run([sys.executable, "-B", "-m", "goip_console", "backup", str(target), str(self.config)],
+                                     capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("integrity check: ok", done.stdout)
+        self.assertEqual(sqlite3.connect(target).execute("SELECT text FROM sms").fetchall(), [("kept",)])
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertNotEqual(run().returncode, 0)  # never overwrites
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,11 +43,12 @@
   <section id="tab-inbox" class="tab hidden">
     <p class="muted">Messages are copied here from the device and kept, even after the device restarts.</p>
     <div class="toolbar">
-      <input type="search" id="inbox-filter" placeholder="Filter by sender or text">
+      <input type="search" id="inbox-filter" placeholder="Search all stored messages: sender or text">
       <label>Line <select id="inbox-line"><option value="">All lines</option></select></label>
       <a id="inbox-export" class="button small" href="/api/inbox.csv">Download all as CSV</a>
     </div>
     <table id="inbox"><thead><tr><th>Received</th><th>Line</th><th>From</th><th>Message</th><th>Via</th><th></th></tr></thead><tbody></tbody></table>
+    <p><button type="button" id="inbox-older" class="small hidden">Load older messages</button> <span id="inbox-shown" class="muted"></span></p>
   </section>
 
   <section id="tab-send" class="tab hidden">

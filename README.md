@@ -14,8 +14,9 @@ device's maker.
   When the device restarts, the page keeps the last known state and says how long the device has been silent.
 - **Inbox that survives restarts:** the device keeps only 20 messages per line and loses them on restart.
   The console copies them into SQLite every 30 seconds, and can also receive them the moment they arrive
-  through the device's own "SMS Server" push (UDP). New messages are marked, and you can filter by text or
-  line, reply to a sender, or download everything as CSV.
+  through the device's own "SMS Server" push (UDP). New messages are marked on the Inbox tab and in the
+  browser tab's title. You can search every stored message by sender or text, filter by line, load older
+  messages, reply to a sender, or download everything as CSV.
 - **Send:** one SMS or one USSD code from a chosen line, with the device's own send result. Delivery
   reports pushed by the device are kept in the raw push list.
 - **Settings editor:** all 13 settings groups of the device. Nothing is sent until you review a
@@ -71,14 +72,26 @@ Allow UDP port 44444 from the gateway to this computer in your firewall.
 
 Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another file.
 
+## Monitoring and backup
+
+- `GET /api/health` needs no login and answers `200` while the device answers and `503` while it does not.
+  It returns only whether the device answers, how long ago, how many lines there are and how many have
+  service; no numbers, texts or settings.
+- `python3 -m goip_console backup <new file> [config file]` writes a consistent copy of the database while
+  the console runs. A plain file copy of a running database may be incomplete.
+
 ## Security notes
 
 - The console speaks plain HTTP and has one password. Keep it on a network you trust, or put it behind a
   VPN or a reverse proxy with TLS. Do not expose it to the internet.
 - Keep the gateway itself on an isolated network segment that only this computer can reach.
 - The config file holds the device login and the database holds SMS texts. Both are created owner-only.
+- The saved copies of settings pages keep password fields as they were, so that a restore brings them
+  back. Guard the database and its backups like a password file.
 - Eight wrong passwords within five minutes lock sign-in for five minutes, for the address that made them.
   Sign-ins and wrong tries are in the audit list with the address they came from.
+- A sign-in lasts 12 hours and survives a restart of the console. The database keeps only a hash of each
+  session token, so a copy of the database cannot be used to sign in.
 - Instant delivery needs a push password: with a port but an empty password the listener stays off, because
   any host on the network could otherwise add messages to the inbox.
 

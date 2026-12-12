@@ -32,6 +32,10 @@ _NUMBER = re.compile(r"^\+?[0-9]{3,20}$")
 _USSD = re.compile(r"^[0-9*#]{1,40}$")
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def verify_password(stored: str, given: str) -> bool:
     try:
         scheme, iterations, salt, digest = stored.split("$")
@@ -57,7 +61,6 @@ class App:
         if settings.push_port and not settings.push_password:
             log.warning("instant delivery is off: [push] has a port but no password, and without one"
                         " any host could add messages to the inbox")
-        self.sessions: dict[str, float] = {}
         self.failed_logins: dict[str, list[float]] = {}  # client address -> times of wrong tries
         self.lock = threading.Lock()
 
@@ -82,18 +85,27 @@ class App:
             self.store.audit("login-failed", {"from": addr})
             return None
         token = secrets.token_urlsafe(32)
-        with self.lock:
-            self.sessions[token] = now + SESSION_TTL_S
+        self.store.add_session(_token_hash(token), now + SESSION_TTL_S)
         self.store.audit("login", {"from": addr})
         return token
 
     def session_ok(self, token: str | None) -> bool:
-        with self.lock:
-            return bool(token) and self.sessions.get(token, 0) > time.time()
+        return bool(token) and self.store.session_expiry(_token_hash(token)) > time.time()
 
     def logout(self, token: str | None) -> None:
-        with self.lock:
-            self.sessions.pop(token or "", None)
+        if token:
+            self.store.delete_session(_token_hash(token))
+
+    def health(self) -> dict:
+        """For a monitoring check without a login: whether the device answers, and nothing an
+        outsider could use (no numbers, no message text, no settings)."""
+        poller, now = self.poller, time.time()
+        lines = poller.status.get("lines") or []
+        return {"device_ok": not poller.error,
+                "last_answer_age_s": round(now - poller.status_at) if poller.status_at else None,
+                "silent_for_s": round(now - poller.down_since) if poller.down_since else 0,
+                "lines": len(lines), "lines_in_service": sum(1 for l in lines if l.get("gsm_cur_oper")),
+                "instant_delivery": bool(self.push)}
 
     def inbox_csv(self) -> bytes:
         """The whole stored inbox as CSV. Cells that a spreadsheet would run as a formula are quoted."""
@@ -208,6 +220,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("favicon.svg")
         if not url.path.startswith("/api/"):
             return self.send_error(HTTPStatus.NOT_FOUND)
+        if url.path == "/api/health":  # the one address that needs no login; a failing device answers 503
+            health = self.app.health()
+            return self._json(health, 200 if health["device_ok"] else 503)
         if not self.app.session_ok(self._token()):
             return self._json({"error": "login required"}, 401)
         if url.path == "/api/inbox.csv":

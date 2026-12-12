@@ -29,7 +29,11 @@ def _get(app, path: str, q: dict):
                      "clients": {k: round(time.time() - v) for k, v in (push.last_seen if push else {}).items()}},
         }
     if path == "/api/inbox":
-        return {"messages": app.store.list_sms(int(q.get("limit", 200)))}
+        limit = max(1, min(int(q.get("limit", 200)), 1000))
+        messages = app.store.list_sms(limit + 1, int(q["before"]) if q.get("before") else None,
+                                      str(q.get("q", "")).strip()[:100], int(q["line"]) if q.get("line") else None)
+        # One row more than asked tells the page whether a "load older" would find anything.
+        return {"messages": messages[:limit], "more": len(messages) > limit, "lines": app.store.sms_lines()}
     if path == "/api/outbox":
         return {"items": app.store.list_outbox()}
     if path == "/api/config/groups":

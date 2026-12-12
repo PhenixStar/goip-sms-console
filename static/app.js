@@ -65,7 +65,8 @@ async function loadStatus() {
     : `Device not reachable: ${data.error}`;
   // A message that arrived while another tab is open marks the Inbox tab; with the inbox open it just appears.
   if (data.inbox_latest_id > Number(localStorage.getItem('goip-inbox-seen') || 0)) {
-    if (inboxOpen()) loadInbox().catch(showError); else $('#inbox-badge').classList.remove('hidden');
+    // With a search typed in, a reload could hide the new message, so the mark is shown instead.
+    if (inboxOpen() && !inboxFiltered()) loadInbox().catch(showError); else markNew(true);
   }
   const up = status.uptime_s == null ? '?' : `${Math.floor(status.uptime_s / 3600)} h ${Math.floor(status.uptime_s % 3600 / 60)} min`;
   const tiles = [
@@ -104,20 +105,42 @@ function fillLineSelects(lines) {
 // ---- inbox -----------------------------------------------------------------------------------
 // "Seen" is remembered in this browser only: the newest message id shown the last time the inbox was open.
 let inboxCache = [];
+const PAGE_TITLE = document.title;
+// The mark on the Inbox tab is repeated in the browser tab's title, so it shows while another program is in front.
+function markNew(on) {
+  $('#inbox-badge').classList.toggle('hidden', !on);
+  document.title = on ? `(new SMS) ${PAGE_TITLE}` : PAGE_TITLE;
+}
+const inboxFiltered = () => $('#inbox-filter').value.trim() !== '' || $('#inbox-line').value !== '';
+// Search and paging run on the console, not in the page: the stored inbox can be far larger than one page.
+function inboxQuery(before) {
+  const params = new URLSearchParams({ limit: 200 });
+  const q = $('#inbox-filter').value.trim(), line = $('#inbox-line').value;
+  if (q) params.set('q', q);
+  if (line) params.set('line', line);
+  if (before) params.set('before', before);
+  return `/api/inbox?${params}`;
+}
 let seenBefore = Number(localStorage.getItem('goip-inbox-seen') || 0);
 const inboxOpen = () => !$('#app').classList.contains('hidden') && !$('#tab-inbox').classList.contains('hidden');
 const isNumber = (text) => /^\+?[0-9]{3,20}$/.test(text);
 
 async function loadInbox() {
-  inboxCache = (await api('/api/inbox?limit=500')).messages;
-  const lines = [...new Set(inboxCache.map((m) => m.line).filter((n) => n != null))].sort((a, b) => a - b);
+  const data = await api(inboxQuery());
+  inboxCache = data.messages;
   const select = $('#inbox-line'), previous = select.value;
-  select.replaceChildren(el('option', { value: '', textContent: 'All lines' }), ...lines.map((n) => el('option', { value: n, textContent: `Line ${n}` })));
+  select.replaceChildren(el('option', { value: '', textContent: 'All lines' }), ...data.lines.map((n) => el('option', { value: n, textContent: `Line ${n}` })));
   select.value = previous;
-  renderInbox();
+  renderInbox(data.more);
+  if (inboxFiltered()) return;  // a search result says nothing about what has been seen
   const newest = inboxCache.reduce((max, m) => Math.max(max, m.id), 0);
   if (newest > Number(localStorage.getItem('goip-inbox-seen') || 0)) localStorage.setItem('goip-inbox-seen', newest);
-  $('#inbox-badge').classList.add('hidden');
+  markNew(false);
+}
+async function loadOlder() {
+  const data = await api(inboxQuery(inboxCache[inboxCache.length - 1].id));
+  inboxCache = inboxCache.concat(data.messages);
+  renderInbox(data.more);
 }
 function replyTo(message) {
   $('#tabs [data-tab=send]').click();
@@ -125,18 +148,23 @@ function replyTo(message) {
   $('#sms-number').value = message.sender;
   $('#sms-text').focus();
 }
-function renderInbox() {
-  const needle = $('#inbox-filter').value.toLowerCase(), line = $('#inbox-line').value;
-  const shown = inboxCache.filter((m) => (!needle || `${m.sender} ${m.text}`.toLowerCase().includes(needle)) && (line === '' || String(m.line) === line));
-  const rows = shown.map((m) => el('tr', { className: m.id > seenBefore ? 'fresh' : '' },
+function renderInbox(more) {
+  const rows = inboxCache.map((m) => el('tr', { className: m.id > seenBefore ? 'fresh' : '' },
     el('td', { textContent: when(m.first_seen) }), el('td', { textContent: m.line == null ? '' : `${m.line}${m.card ? ' ' + m.card : ''}` }),
     el('td', { textContent: m.sender }), el('td', { className: 'msg', textContent: m.text }),
     el('td', { className: 'muted', textContent: m.source }),
     el('td', {}, ...(isNumber(m.sender) ? [el('button', { className: 'small', textContent: 'Reply', onclick: () => replyTo(m) })] : []))));
-  $('#inbox tbody').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: inboxCache.length ? 'No message matches the filter.' : 'No messages yet.' }))]));
+  $('#inbox tbody').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 6, className: 'muted', textContent: inboxFiltered() ? 'No stored message matches.' : 'No messages yet.' }))]));
+  $('#inbox-older').classList.toggle('hidden', !more);
+  $('#inbox-shown').textContent = rows.length ? `${rows.length} shown${more ? ', older ones not loaded yet' : ''}` : '';
 }
-$('#inbox-filter').addEventListener('input', renderInbox);
-$('#inbox-line').addEventListener('change', renderInbox);
+let filterTimer = 0;
+$('#inbox-filter').addEventListener('input', () => {  // wait for a pause in typing before asking the console
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => loadInbox().catch(showError), 300);
+});
+$('#inbox-line').addEventListener('change', () => loadInbox().catch(showError));
+$('#inbox-older').addEventListener('click', () => loadOlder().catch(showError));
 tabLoaders.inbox = async () => { seenBefore = Number(localStorage.getItem('goip-inbox-seen') || 0); await loadInbox(); };
 
 // ---- sending ---------------------------------------------------------------------------------

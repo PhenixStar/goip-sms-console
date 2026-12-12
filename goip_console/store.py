@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_raw (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, addr TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY, expires REAL NOT NULL);
 """
 
 
@@ -84,8 +86,28 @@ class Store:
                               (line, sender, text, received_at - tolerance_s, received_at + tolerance_s))
         return bool(rows)
 
-    def list_sms(self, limit: int = 200) -> list[dict]:
-        return self._rows("SELECT * FROM sms ORDER BY first_seen DESC, id DESC LIMIT ?", (limit,))
+    def list_sms(self, limit: int = 200, before_id: int | None = None, search: str = "",
+                 line: int | None = None) -> list[dict]:
+        """Newest first. `before_id` pages back in time; `search` matches part of the sender or the text."""
+        where, args = [], []
+        if before_id is not None:
+            where.append("id < ?")
+            args.append(before_id)
+        if search:
+            # The typed text is matched as it stands: % and _ are not wildcards for the operator.
+            like = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(sender LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')")
+            args += [like, like]
+        if line is not None:
+            where.append("line = ?")
+            args.append(line)
+        sql = "SELECT * FROM sms" + (" WHERE " + " AND ".join(where) if where else "")
+        # Ids rise with arrival, so paging by id keeps the same order as the list itself.
+        return self._rows(sql + " ORDER BY id DESC LIMIT ?", (*args, limit))
+
+    def sms_lines(self) -> list[int]:
+        """The lines that have ever received a message, for the inbox's line filter."""
+        return [r["line"] for r in self._rows("SELECT DISTINCT line FROM sms WHERE line IS NOT NULL ORDER BY line")]
 
     def latest_sms_id(self) -> int:
         rows = self._rows("SELECT COALESCE(MAX(id), 0) AS n FROM sms")
@@ -141,6 +163,20 @@ class Store:
 
     def set_proposal_status(self, prop_id: int, status: str) -> None:
         self._run("UPDATE proposals SET status=? WHERE id=?", (status, prop_id))
+
+    # ---- sign-ins -------------------------------------------------------------------------
+    # Kept here so a restart of the console does not sign everyone out. Only a hash of each token is
+    # stored: a copy of the database must not be usable as a session.
+    def add_session(self, token_hash: str, expires: float) -> None:
+        self._run("DELETE FROM sessions WHERE expires < ?", (time.time(),))
+        self._run("INSERT OR REPLACE INTO sessions(token_hash, expires) VALUES(?,?)", (token_hash, expires))
+
+    def session_expiry(self, token_hash: str) -> float:
+        rows = self._rows("SELECT expires FROM sessions WHERE token_hash=?", (token_hash,))
+        return rows[0]["expires"] if rows else 0.0
+
+    def delete_session(self, token_hash: str) -> None:
+        self._run("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
 
     # ---- audit and raw pushes --------------------------------------------------------------
     def audit(self, action: str, detail: dict | str) -> None:
