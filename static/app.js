@@ -44,6 +44,7 @@ $('#tabs').addEventListener('click', (event) => {
   if (!tab) return;
   $('#banner').textContent = '';  // an error belongs to the tab it happened on
   for (const button of $('#tabs').children) button.classList.toggle('active', button === event.target);
+  event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });  // on a phone the tab row scrolls sideways
   for (const section of document.querySelectorAll('.tab')) section.classList.toggle('hidden', section.id !== `tab-${tab}`);
   if (tabLoaders[tab]) tabLoaders[tab]().catch(showError);
 });
@@ -238,6 +239,20 @@ async function loadOutbox() {
 tabLoaders.send = loadOutbox;
 tabLoaders.status = loadStatus;
 
+// ---- narrow screens --------------------------------------------------------------------------
+// On a phone the stylesheet shows each row of a "cards" table as a card, and a cell then needs its column
+// name in front of it. The names are copied from the table's headings whenever its rows are replaced.
+for (const table of document.querySelectorAll('table.cards')) {
+  const names = [...table.tHead.rows[0].cells].map((th) => th.textContent);
+  const body = table.tBodies[0];
+  new MutationObserver(() => {
+    for (const row of body.rows) {
+      if (row.cells.length !== names.length) continue;  // a one-cell "nothing here" row has no columns
+      [...row.cells].forEach((cell, i) => cell.setAttribute('data-label', names[i]));
+    }
+  }).observe(body, { childList: true });
+}
+
 // ---- start -----------------------------------------------------------------------------------
 async function start() {
   try { await loadStatus(); showApp(); } catch (err) { if (err.message !== 'login required') { showApp(); showError(err); } }
@@ -245,4 +260,8 @@ async function start() {
 $('#logout').addEventListener('click', async () => { await api('/api/logout', {}).catch(() => {}); showLogin(); });
 // The status call also carries the newest message id, so it runs on every tab while the page is visible.
 setInterval(() => { if (!$('#app').classList.contains('hidden') && !document.hidden) loadStatus().catch(showError); }, 15000);
+// A phone suspends the page in the background; coming back to it should show the present state at once.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !$('#app').classList.contains('hidden')) loadStatus().catch(showError);
+});
 start();

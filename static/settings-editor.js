@@ -129,10 +129,14 @@ $('#ai-form').addEventListener('submit', async (event) => {
     const reply = await api('/api/ai/ask', { question: $('#ai-question').value });
     const parts = [el('p', { className: 'msg', textContent: reply.answer || '(no explanation given)' })];
     if (reply.changes.length) {
-      parts.push(el('table', {}, el('thead', {}, el('tr', {}, ...['Group', 'Setting', 'Now', 'Proposed', 'Why'].map((t) => el('th', { textContent: t })))),
+      const columns = ['Group', 'Setting', 'Now', 'Proposed', 'Why'];
+      const table = el('table', { className: 'cards' }, el('thead', {}, el('tr', {}, ...columns.map((t) => el('th', { textContent: t })))),
         el('tbody', {}, ...reply.changes.map((c) => el('tr', {}, el('td', { textContent: c.group }),
           el('td', {}, c.label || c.field, el('div', { className: 'field-name', textContent: c.field })),
-          el('td', { textContent: c.before }), el('td', { textContent: c.value }), el('td', { textContent: c.reason }))))));
+          el('td', { textContent: c.before }), el('td', { textContent: c.value }), el('td', { className: 'msg', textContent: c.reason })))));
+      // This table is built after the page's other card tables were set up, so its cells get their column names here.
+      for (const row of table.tBodies[0].rows) [...row.cells].forEach((cell, i) => cell.setAttribute('data-label', columns[i]));
+      parts.push(table);
       const apply = el('button', { textContent: 'Apply these changes' });
       const reject = el('button', { className: 'small', textContent: 'Dismiss' });
       apply.onclick = async () => {

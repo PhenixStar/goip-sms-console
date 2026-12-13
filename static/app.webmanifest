@@ -1,0 +1,16 @@
+{
+  "name": "SMS Gateway Console",
+  "short_name": "SMS Console",
+  "description": "Inbox, sending, status and settings for a GoIP SMS gateway.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#12161c",
+  "theme_color": "#0b6bcb",
+  "icons": [
+    { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

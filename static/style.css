@@ -17,20 +17,74 @@ button { padding:8px 14px; border-radius:7px; border:1px solid var(--accent); ba
 button.small { background:none; color:var(--accent); padding:5px 10px; } button:disabled { opacity:.45; cursor:default; }
 table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); margin-top:8px; }
 th, td { text-align:left; padding:6px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
-th { font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); position:sticky; top:52px; background:var(--card); }
+th { font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); position:sticky; top:60px; background:var(--card); }
 .muted { color:var(--muted); font-size:13px; } .error { color:var(--bad); } .good { color:var(--good); }
 .summary { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:10px; }
 .summary div { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 14px; }
 .summary b { display:block; font-size:18px; }
 .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:6px; } .toolbar label { margin:0; min-width:260px; } .toolbar input[type=search] { max-width:260px; }
 .msg { white-space:pre-wrap; word-break:break-word; }
-.scroll { overflow-x:auto; } .scroll table { min-width:900px; } .scroll td input, .scroll td select { min-width:110px; }
+.scroll { overflow-x:auto; } .scroll th { top:0; } .scroll table { min-width:900px; } .scroll td input, .scroll td select { min-width:110px; }
 .changed { outline:2px solid var(--accent); }
 .field-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:4px 16px; }
 .field-name { color:var(--muted); font-size:11px; }
-dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); max-width:min(760px,94vw); }
+dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); max-width:min(760px,94vw); max-height:90vh; max-height:90dvh; overflow:auto; }
+dialog td { overflow-wrap:anywhere; }
 dialog::backdrop { background:rgba(0,0,0,.45); }
 #banner:empty, #device-banner:empty { display:none; } #banner, #device-banner { margin:8px 16px 0; }
 .badge { margin-left:6px; padding:1px 7px; border-radius:9px; background:var(--accent); color:#fff; font-size:11px; }
 tr.fresh td { background:color-mix(in srgb, var(--accent) 12%, transparent); }
 a.button { display:inline-block; padding:5px 10px; border:1px solid var(--accent); border-radius:7px; color:var(--accent); text-decoration:none; }
+
+/* ---- phones and other narrow screens -------------------------------------------------------- */
+/* Below this width the header no longer fits on one row, so the whole layout switches at the same point. */
+@media (max-width: 820px) {
+  body { font-size:16px; padding-bottom:env(safe-area-inset-bottom); }
+  /* Row one is the title and Sign out, row two the tabs. Only the tab row stays on screen while scrolling:
+     the negative top lets the 44px title row scroll away before the header sticks. */
+  header { padding:0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); gap:0 8px; top:-44px; }
+  header h1 { order:1; flex:1 1 0; min-width:0; height:44px; line-height:44px; font-size:17px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #logout { order:2; border:0; }
+  nav { order:3; flex:0 0 100%; display:flex; overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; margin:0 -12px; padding:0 4px; }
+  nav::-webkit-scrollbar { display:none; }
+  nav button { flex:0 0 auto; min-height:44px; padding:8px 13px; white-space:nowrap; }
+  .tab { padding:12px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left)); }
+  #banner, #device-banner { margin:8px 12px 0; }
+  .narrow { margin:8vh 16px; max-width:none; }
+  /* 16px text keeps iOS from zooming into a field; 44px is the smallest comfortable touch target. */
+  input:not([type=checkbox]):not([type=radio]), select, textarea { font-size:16px; min-height:44px; }
+  button, a.button { min-height:44px; } a.button { display:inline-flex; align-items:center; }
+  button.small, a.button { padding:8px 12px; }
+  input[type=checkbox] { width:20px; height:20px; vertical-align:-4px; }
+  label.inline { display:block; margin:10px 0; }
+  .summary { display:grid; grid-template-columns:1fr 1fr; gap:8px; } .summary div { padding:8px 10px; min-width:0; } .summary b { font-size:16px; overflow-wrap:anywhere; }
+  .toolbar { align-items:stretch; } .toolbar label { min-width:0; flex:1 1 100%; } .toolbar input[type=search] { max-width:none; flex:1 1 100%; }
+  .columns { grid-template-columns:1fr; } .field-grid { grid-template-columns:1fr; }
+  dialog { width:94vw; padding:14px; }
+  /* A table marked "cards" shows each row as a card: two columns of name-over-value pairs, long texts full width.
+     The column names come from the data-label attribute that app.js copies from the table's headings. */
+  table.cards, table.cards tbody { display:block; border:0; background:none; }
+  table.cards thead { display:none; }
+  table.cards tr { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  table.cards td { display:block; border:0; padding:0; min-width:0; overflow-wrap:anywhere; }
+  table.cards td:empty { display:none; }
+  table.cards td[data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.03em; }
+  table.cards td[data-label=""]::before { display:none; }
+  table.cards td.msg, table.cards td[colspan], table.cards td[data-label=""] { grid-column:1 / -1; }
+  table.cards tr.fresh { border-color:var(--accent); } table.cards tr.fresh td { background:none; }
+  #confirm-table tr { grid-template-columns:1fr; }
+  /* Status: the four short values share the first row, the longer ones follow in pairs. */
+  #lines tr { grid-template-columns:repeat(4, 1fr); }
+  #lines td:nth-child(n+6), #lines td:nth-child(4) { order:1; grid-column:span 2; }
+  /* Inbox: sender and time on top, the text below, then the line and the Reply button. */
+  #inbox tr { grid-template-columns:1fr auto; align-items:center; }
+  #inbox td[data-label]::before { display:none; }
+  #inbox td:nth-child(3) { order:1; font-weight:600; }
+  #inbox td:nth-child(1) { order:2; color:var(--muted); font-size:13px; text-align:right; }
+  #inbox td.msg { order:3; }
+  #inbox td:nth-child(2) { order:4; color:var(--muted); font-size:13px; } #inbox td:nth-child(2)::before { content:"Line "; display:inline; font-size:inherit; text-transform:none; letter-spacing:0; }
+  #inbox td:nth-child(5) { display:none; }
+  #inbox td:nth-child(6) { order:5; grid-column:auto; justify-self:end; }
+}
+/* Opened from the home screen there is no browser bar, so keep clear of the rounded corners and the home indicator. */
+@media (display-mode: standalone) { body { overscroll-behavior-y:contain; } }

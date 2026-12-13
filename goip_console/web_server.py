@@ -27,7 +27,7 @@ from .store import Store
 
 log = logging.getLogger("goip.web")
 STATIC = Path(__file__).resolve().parent.parent / "static"
-SESSION_TTL_S = 12 * 3600
+SESSION_TTL_S = 5 * 24 * 3600  # five days: short enough to limit a lost phone, long enough for a home-screen app
 _NUMBER = re.compile(r"^\+?[0-9]{3,20}$")
 _USSD = re.compile(r"^[0-9*#]{1,40}$")
 
@@ -184,6 +184,17 @@ class Handler(BaseHTTPRequestHandler):
         jar = SimpleCookie(self.headers.get("Cookie", ""))
         return jar["goip_session"].value if "goip_session" in jar else None
 
+    def _client(self) -> str:
+        """The address a sign-in is counted against. A proxy on this computer (one that adds HTTPS, say)
+        connects from loopback and names the real client in X-Forwarded-For; without that every proxied
+        client would share one lockout. The header is believed only from loopback: anyone else can forge it."""
+        peer = self.client_address[0]
+        if peer in ("127.0.0.1", "::1"):
+            forwarded = self.headers.get("X-Forwarded-For", "").rsplit(",", 1)[-1].strip()
+            if re.fullmatch(r"[0-9A-Fa-f:.]{2,45}", forwarded):
+                return forwarded
+        return peer
+
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
         if not 0 <= length <= 200_000:
@@ -248,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, ConfigError) as exc:
             return self._json({"error": str(exc)}, 400)
         if url.path == "/api/login":
-            token = self.app.login(str(body.get("password", "")), self.client_address[0])
+            token = self.app.login(str(body.get("password", "")), self._client())
             if not token:
                 time.sleep(1.0)
                 return self._json({"error": "wrong password, or too many tries (wait five minutes)"}, 403)

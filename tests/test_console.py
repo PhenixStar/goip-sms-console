@@ -304,7 +304,61 @@ class ConsoleTests(unittest.TestCase):
             urllib.request.urlopen(f"{base}/api/health", timeout=5)
         self.assertEqual(down.exception.code, 503)
 
-    def test_the_backup_command_writes_a_whole_copy_and_keeps_an_existing_file(self):
+    def test_a_sign_in_through_a_local_proxy_is_counted_against_the_real_client(self):
+        import json
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        Handler.app = self.app
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def sign_in(forwarded):
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/api/login", data=json.dumps({"password": "wrong"}).encode(),
+                headers={"X-Requested-With": "goip-console", "Content-Type": "application/json", **forwarded})
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(request, timeout=5)
+
+        sign_in({"X-Forwarded-For": "198.51.100.9, 192.0.2.77"})  # the proxy appends the client it saw last
+        sign_in({"X-Forwarded-For": "<b>not an address</b>"})
+        sign_in({})
+        self.assertEqual(sorted(self.app.failed_logins), ["127.0.0.1", "192.0.2.77"])
+        self.assertEqual(len(self.app.failed_logins["127.0.0.1"]), 2)
+
+    def test_the_home_screen_install_files_are_served_and_match_the_page(self):
+        import json
+        import struct
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        Handler.app = self.app
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def get(path):
+            with urllib.request.urlopen(base + path, timeout=5) as reply:  # no login: a phone fetches these first
+                return reply.headers.get_content_type(), reply.read()
+
+        page = get("/")[1].decode()
+        self.assertIn('rel="manifest" href="/static/app.webmanifest"', page)
+        self.assertIn("viewport-fit=cover", page)
+        kind, raw = get("/static/app.webmanifest")
+        self.assertEqual(kind, "application/manifest+json")
+        manifest = json.loads(raw)
+        self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("/", "/", "standalone"))
+        self.assertIn("maskable", {icon["purpose"] for icon in manifest["icons"]})
+        for icon in manifest["icons"]:  # every icon exists, is a PNG and has the size the manifest states
+            kind, png = get(icon["src"])
+            self.assertEqual(kind, "image/png")
+            width, height = struct.unpack(">II", png[16:24])
+            self.assertEqual(f"{width}x{height}", icon["sizes"])
+        self.assertEqual(get("/static/icon-apple-180.png")[0], "image/png")
+
         import sqlite3
         import subprocess
         import sys

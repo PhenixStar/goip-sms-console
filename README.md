@@ -27,6 +27,9 @@ device's maker.
   [Ollama](https://ollama.com) proposes the settings to change. It only proposes; you review and apply.
   It runs on your computer and is never given message texts or passwords.
 - **Activity log:** sign-in failures, sends, saves, restores, exports and device outages.
+- **Works on a phone:** below 820 px the tabs become one row you can swipe, tables become cards, and
+  fields and buttons are sized for a thumb. The page can be added to the home screen and then opens
+  without the browser bars (see "On a phone").
 
 ## Requirements
 
@@ -80,6 +83,19 @@ Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another fi
 - `python3 -m goip_console backup <new file> [config file]` writes a consistent copy of the database while
   the console runs. A plain file copy of a running database may be incomplete.
 
+## On a phone
+
+Open the console's address in the phone's browser and sign in. To keep it as an app:
+
+- **iPhone or iPad (Safari):** Share, then "Add to Home Screen". This works over plain HTTP.
+- **Android (Chrome):** menu, then "Install app" or "Add to Home screen". Chrome offers a real install
+  only when the page is served over HTTPS; over plain HTTP you get a shortcut that opens in a browser tab.
+  The console itself speaks HTTP, so put a TLS proxy in front of it on the same computer (Tailscale Serve,
+  Caddy, nginx). Such a proxy must pass the client address in `X-Forwarded-For`, which the console believes
+  only from a connection made on the same computer, so that the sign-in lockout still counts per client.
+
+There is no offline mode: the app needs the console to be reachable.
+
 ## Security notes
 
 - The console speaks plain HTTP and has one password. Keep it on a network you trust, or put it behind a
@@ -90,7 +106,7 @@ Set `GOIP_CONSOLE_CONFIG` or pass a path as the first argument to use another fi
   back. Guard the database and its backups like a password file.
 - Eight wrong passwords within five minutes lock sign-in for five minutes, for the address that made them.
   Sign-ins and wrong tries are in the audit list with the address they came from.
-- A sign-in lasts 12 hours and survives a restart of the console. The database keeps only a hash of each
+- A sign-in lasts five days and survives a restart of the console. The database keeps only a hash of each
   session token, so a copy of the database cannot be used to sign in.
 - Instant delivery needs a push password: with a port but an empty password the listener stays off, because
   any host on the network could otherwise add messages to the inbox.
